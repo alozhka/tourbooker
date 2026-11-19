@@ -1,0 +1,63 @@
+!include <C4/C4_Deployment>
+!pragma layout smetana
+
+skinparam defaultFontName Arial
+skinparam shadowing false
+skinparam nodesep 34
+skinparam ranksep 42
+skinparam ArrowFontSize 11
+skinparam titleFontSize 22
+skinparam packageTitleAlignment left
+
+AddElementTag("ops", $bgColor="#E8F2F4", $fontColor="#173D46", $borderColor="#448698", $legendText="Инфраструктурный сервис")
+AddElementTag("transient", $bgColor="#E9EEF5", $fontColor="#24364B", $borderColor="#627D98", $legendText="Процесс релиза")
+AddRelTag("async", $lineColor="#964E18", $textColor="#743B11", $lineStyle=DashedLine(), $legendText="Асинхронная доставка")
+AddRelTag("telemetry", $lineColor="#2C7181", $textColor="#215967", $lineStyle=DottedLine(), $legendText="Проверки и телеметрия")
+
+title TourBooker — развёртывание в $environment
+LAYOUT_TOP_DOWN()
+
+Person(audience, $audience)
+System_Ext(payment, $payments)
+System_Ext(email, $mail)
+
+Deployment_Node(cloud, "Облако · регион РФ") {
+  Deployment_Node(edge, "Публичный балансировщик", "L4 Load Balancer", "Проверяет доступность узлов", $tags="ops")
+  Deployment_Node(cluster, $cluster, "Управляемый Kubernetes") {
+    Deployment_Node(pool, "Рабочие узлы", $zones) {
+      Container(nginx, "Входной прокси", "Nginx · Deployment · TLS", $replicas)
+      Container(frontend, "Веб-приложение", "Next.js · Deployment", $replicas)
+      Container(api, "WebService", ".NET · Deployment", $replicas)
+      Container(worker, "Worker", ".NET · Deployment", $replicas)
+      Container(migrator, "Migrator", ".NET · Kubernetes Job", "Один запуск перед обновлением", $tags="transient")
+      ContainerDb(cache, "Кэш", "Redis", "Карточки туров и каталог")
+      ContainerQueue(broker, "Брокер событий", "RabbitMQ · StatefulSet", $broker)
+    }
+  }
+  Deployment_Node(data, "Управляемая БД", "Приватная сеть") {
+    ContainerDb(db, "Основная БД", "PostgreSQL", $postgres)
+  }
+  Deployment_Node(backup, "Резервные копии PostgreSQL", "Хранилище резервных копий", $backup, $tags="ops")
+  Deployment_Node(observe, "Мониторинг и оповещения", "Сервис вне кластера", "AVA01–02 · MON01–03 · PER01–03", $tags="ops")
+}
+
+Rel_D(audience, edge, "Открывает сайт", "HTTPS")
+Rel_D(payment, edge, "Доставляет платёжные вебхуки", "HTTPS")
+Rel_D(edge, nginx, "Передаёт входящий трафик", "TCP 443")
+Rel_D(nginx, frontend, "Страницы и статика", "HTTP")
+Rel_D(nginx, api, "/api/*, включая вебхуки", "HTTP")
+Rel_R(frontend, api, "Данные для SSR", "HTTP")
+Rel_D(api, db, "Читает и сохраняет данные и outbox", "SQL")
+Rel_D(api, cache, "Читает и обновляет кэш", "RESP")
+Rel_U(api, payment, "Создаёт платёжную сессию", "HTTPS")
+Rel_D(worker, db, "Обрабатывает события и статусы", "SQL")
+Rel_D(worker, broker, "Публикует и потребляет события", "AMQP", $tags="async")
+Rel_U(worker, payment, "Сверяет платежи и запрашивает возвраты", "HTTPS")
+Rel_U(worker, email, "Передаёт уведомления", "HTTPS")
+Rel_D(migrator, db, "Применяет миграции", "SQL")
+Rel_D(db, backup, "Сохраняет копии и журнал")
+Rel_L(observe, edge, "Проверяет публичный вход", "HTTPS", $tags="telemetry")
+Rel_U(cluster, observe, "Ошибки, задержки, outbox и очереди", $tags="telemetry")
+Rel_U(db, observe, "Состояние БД и репликации", $tags="telemetry")
+
+SHOW_LEGEND()
