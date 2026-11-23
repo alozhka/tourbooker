@@ -1,13 +1,11 @@
 @startuml
 !$environment = "Production"
-!$audience = "Пользователи TourBooker"
+!$production = %true()
 !$cluster = "Кластер Production"
-!$zones = "Три зоны доступности · A / B / C"
-!$replicas = "Минимум 3 реплики · по одной в каждой зоне"
-!$broker = "3 узла · quorum queues 2 из 3 · диск на узел"
-!$postgres = "Основной узел + 2 реплики · синхронная репликация"
-!$backup = "Ежедневные копии и WAL\nRPO ≤ 30 мин · RTO ≤ 4 ч"
+!$backup = "Ежедневные копии и архив WAL\nRPO ≤ 30 мин · RTO ≤ 4 ч"
 !$payments = "Платёжный провайдер"
+!$payment_service = "Боевой API и платёжная страница"
 !$mail = "Email-провайдер"
+!$mail_service = "Боевая доставка писем"
 !include deployment-model.puml
 @enduml

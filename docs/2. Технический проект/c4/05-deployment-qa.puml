@@ -1,13 +1,11 @@
 @startuml
 !$environment = "QA"
-!$audience = "Команда TourBooker"
+!$production = %false()
 !$cluster = "Кластер QA"
-!$zones = "Одна зона доступности"
-!$replicas = "1 реплика"
-!$broker = "1 узел · quorum queues · постоянный диск"
-!$postgres = "1 узел · отдельная тестовая база"
-!$backup = "Копии и WAL для проверки восстановления"
-!$payments = "Песочница платёжного провайдера"
-!$mail = "Тестовая доставка почты"
+!$backup = "Копии и архив WAL для проверки восстановления"
+!$payments = "Платёжный провайдер · QA"
+!$payment_service = "Песочница платежей и тестовые вебхуки"
+!$mail = "Email-провайдер · QA"
+!$mail_service = "Тестовый почтовый ящик для команды"
 !include deployment-model.puml
 @enduml

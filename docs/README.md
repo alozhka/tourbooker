@@ -28,3 +28,5 @@
 3. [C4: Диаграмма компонентов (WebService)](<2. Технический проект/c4/03-webservice-components.pumll>)
 4. [C4: Диаграмма компонентов (Worker)](<2. Технический проект/c4/04-worker-components.puml>)
 5. [Бронирование и онлайн-оплата](<2. Технический проект/uml/01-booking-activity.puml>)
+6. [C4 Deployment: Prod](<2. Технический проект/c4/04-deployment-production.puml>)
+6. [C4 Deployment: QA](<2. Технический проект/c4/05-deployment-qa.puml>)

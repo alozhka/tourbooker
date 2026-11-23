@@ -3,61 +3,167 @@
 
 skinparam defaultFontName Arial
 skinparam shadowing false
-skinparam nodesep 34
-skinparam ranksep 42
+skinparam nodesep 30
+skinparam ranksep 35
 skinparam ArrowFontSize 11
 skinparam titleFontSize 22
 skinparam packageTitleAlignment left
 
 AddElementTag("ops", $bgColor="#E8F2F4", $fontColor="#173D46", $borderColor="#448698", $legendText="Инфраструктурный сервис")
 AddElementTag("transient", $bgColor="#E9EEF5", $fontColor="#24364B", $borderColor="#627D98", $legendText="Процесс релиза")
-AddRelTag("async", $lineColor="#964E18", $textColor="#743B11", $lineStyle=DashedLine(), $legendText="Асинхронная доставка")
 AddRelTag("telemetry", $lineColor="#2C7181", $textColor="#215967", $lineStyle=DottedLine(), $legendText="Проверки и телеметрия")
+
+!procedure $stateless_pool($pool, $zone, $replica)
+  !local $frontend = "frontend_" + $replica
+  !local $api = "api_" + $replica
+  !local $worker = "worker_" + $replica
+  !local $frontend_label = "Next.js №" + $replica
+  !local $api_label = "WebService №" + $replica
+  !local $worker_label = "Worker №" + $replica
+
+  Deployment_Node($pool, "Пул stateless-узлов", $zone) {
+    Container($frontend, $frontend_label, "Kubernetes Pod")
+    Container($api, $api_label, "Kubernetes Pod")
+    Container($worker, $worker_label, "Kubernetes Pod")
+    Lay_D($frontend, $api)
+    Lay_R($api, $worker)
+  }
+!endprocedure
+
+!procedure $stateless_links($replica)
+  !local $frontend = "frontend_" + $replica
+  !local $api = "api_" + $replica
+  !local $worker = "worker_" + $replica
+  Rel_D(nextjs_service, $frontend, "UI", "HTTP")
+  Rel_D(webservice_service, $api, "API", "HTTP")
+  Rel_U($frontend, webservice_service, "Запросы для SSR", "HTTP")
+  Rel_D($api, cache_service, "Чтение и инвалидация", "RESP")
+  Rel_D($api, db_endpoint, "Данные и outbox\nКаталог при отказе Redis", "PostgreSQL / TLS")
+  Rel_D($worker, db_endpoint, "Данные и outbox", "PostgreSQL / TLS")
+  Rel_D($worker, rabbit_endpoint, "Обмен событиями", "AMQP")
+!endprocedure
 
 title TourBooker — развёртывание в $environment
 LAYOUT_TOP_DOWN()
 
-Person(audience, $audience)
-System_Ext(payment, $payments)
-System_Ext(email, $mail)
+Person(tourist, "Турист")
+Person(operator, "Туроператор")
+Person(admin, "Администратор")
 
-Deployment_Node(cloud, "Облако · регион РФ") {
-  Deployment_Node(edge, "Публичный балансировщик", "L4 Load Balancer", "Проверяет доступность узлов", $tags="ops")
+Boundary(external_systems, "Внешние системы") {
+  System_Ext(payment, $payments, $payment_service)
+  System_Ext(email, $mail, $mail_service)
+}
+
+Deployment_Node(cloud, "Регион РФ · ru-central1", "Условные обозначения зон") {
+  Deployment_Node(edge, "Публичный балансировщик", "L4 Load Balancer", "TCP 443 · проверка целевых узлов", $tags="ops")
   Deployment_Node(cluster, $cluster, "Управляемый Kubernetes") {
-    Deployment_Node(pool, "Рабочие узлы", $zones) {
-      Container(nginx, "Входной прокси", "Nginx · Deployment · TLS", $replicas)
-      Container(frontend, "Веб-приложение", "Next.js · Deployment", $replicas)
-      Container(api, "WebService", ".NET · Deployment", $replicas)
-      Container(worker, "Worker", ".NET · Deployment", $replicas)
-      Container(migrator, "Migrator", ".NET · Kubernetes Job", "Один запуск перед обновлением", $tags="transient")
-      ContainerDb(cache, "Кэш", "Redis", "Карточки туров и каталог")
-      ContainerQueue(broker, "Брокер событий", "RabbitMQ · StatefulSet", $broker)
+    Boundary(ingress, "Nginx Ingress Controller", "Входной трафик") {
+      Deployment_Node(ingress_rules, "Четыре правила Ingress", "Маршрутизация по хосту и пути", "tour · турист\noperator · туроператор\nadmin · администратор\npayments · /api/payments/webhooks", $tags="ops")
+      !if $production
+        Container(nginx_a, "Nginx №1", "Kubernetes Pod · ru-central1-a")
+        Container(nginx_b, "Nginx №2", "Kubernetes Pod · ru-central1-b")
+        Container(nginx_c, "Nginx №3", "Kubernetes Pod · ru-central1-c")
+        Lay_R(nginx_a, nginx_b)
+        Lay_R(nginx_b, nginx_c)
+        Lay_D(ingress_rules, nginx_b)
+      !else
+        Container(nginx_c, "Nginx №1", "Kubernetes Pod · ru-central1-c")
+        Lay_D(ingress_rules, nginx_c)
+      !endif
     }
+    Deployment_Node(nextjs_service, "Service nextjs", "Kubernetes · ClusterIP", $tags="ops")
+    Deployment_Node(webservice_service, "Service webservice", "Kubernetes · ClusterIP", $tags="ops")
+    Lay_R(nextjs_service, webservice_service)
+    Boundary(app_pools, "Реплики приложения", "Deployments") {
+      !if $production
+        $stateless_pool(app_a, "ru-central1-a", "1")
+        $stateless_pool(app_b, "ru-central1-b", "2")
+        $stateless_pool(app_c, "ru-central1-c", "3")
+        Lay_R(app_a, app_b)
+        Lay_R(app_b, app_c)
+      !else
+        $stateless_pool(app_c, "ru-central1-c", "1")
+      !endif
+    }
+    Deployment_Node(cache_service, "Точка подключения к Redis", "Внутренний Kubernetes Service", $tags="ops")
+    Deployment_Node(cache_deployment, "Redis", "Отдельный Kubernetes Deployment") {
+      ContainerDb(cache, "Redis №1", "Kubernetes Pod", "Кэш в RAM · без постоянного диска")
+    }
+    Container(migrator, "Migrator", ".NET · Kubernetes Job", "Один pod на релиз\nЗапуск на доступном stateless-узле", $tags="transient")
+    Rel_D(ingress, nextjs_service, "Веб-страницы и статика", "HTTP")
+    Rel_D(ingress, webservice_service, "/api/* и платёжный вебхук", "HTTP")
+    Rel_D(cache_service, cache, "Передаёт запросы", "RESP")
   }
-  Deployment_Node(data, "Управляемая БД", "Приватная сеть") {
-    ContainerDb(db, "Основная БД", "PostgreSQL", $postgres)
+  Deployment_Node(rabbitmq, "Кластер RabbitMQ", "Stateful-узлы · приватная сеть") {
+    Deployment_Node(rabbit_endpoint, "Точка подключения к RabbitMQ", "Внутренний TCP-балансировщик", "Новое соединение → доступный узел", $tags="ops")
+    !if $production
+      ContainerQueue(mq_a, "RabbitMQ №1", "ru-central1-a", "Собственный постоянный SSD")
+      ContainerQueue(mq_b, "RabbitMQ №2", "ru-central1-b", "Собственный постоянный SSD")
+      ContainerQueue(mq_c, "RabbitMQ №3", "ru-central1-c", "Собственный постоянный SSD")
+      Rel_D(rabbit_endpoint, mq_a, "AMQP")
+      Rel_D(rabbit_endpoint, mq_b, "AMQP")
+      Lay_R(mq_a, mq_b)
+      Lay_R(mq_b, mq_c)
+    !else
+      ContainerQueue(mq_c, "RabbitMQ №1", "ru-central1-c", "Собственный постоянный SSD")
+    !endif
+    Rel_D(rabbit_endpoint, mq_c, "AMQP")
+  }
+  Deployment_Node(data, "Управляемый PostgreSQL", "Приватная сеть") {
+    !if $production
+      Deployment_Node(db_endpoint, "Точка подключения к primary", "PostgreSQL", "Автоматическое переключение на реплику", $tags="ops")
+      ContainerDb(primary, "PostgreSQL №1 · primary", "ru-central1-a", "Собственный сетевой SSD\nДанные и локальный WAL")
+      ContainerDb(standby_b, "PostgreSQL №2 · standby", "ru-central1-b", "Собственный сетевой SSD\nДанные и локальный WAL")
+      ContainerDb(standby_c, "PostgreSQL №3 · standby", "ru-central1-c", "Собственный сетевой SSD\nДанные и локальный WAL")
+      Rel_D(db_endpoint, primary, "Текущий primary")
+      Rel_D(primary, standby_b, "Поток WAL", "PostgreSQL replication / TCP 5432")
+      Rel_D(primary, standby_c, "Поток WAL", "PostgreSQL replication / TCP 5432")
+      Lay_R(standby_b, standby_c)
+    !else
+      ContainerDb(db_endpoint, "PostgreSQL №1", "ru-central1-c", "Собственный сетевой SSD\nДанные и локальный WAL")
+    !endif
   }
   Deployment_Node(backup, "Резервные копии PostgreSQL", "Хранилище резервных копий", $backup, $tags="ops")
   Deployment_Node(observe, "Мониторинг и оповещения", "Сервис вне кластера", "AVA01–02 · MON01–03 · PER01–03", $tags="ops")
 }
 
-Rel_D(audience, edge, "Открывает сайт", "HTTPS")
-Rel_D(payment, edge, "Доставляет платёжные вебхуки", "HTTPS")
-Rel_D(edge, nginx, "Передаёт входящий трафик", "TCP 443")
-Rel_D(nginx, frontend, "Страницы и статика", "HTTP")
-Rel_D(nginx, api, "/api/*, включая вебхуки", "HTTP")
-Rel_R(frontend, api, "Данные для SSR", "HTTP")
-Rel_D(api, db, "Читает и сохраняет данные и outbox", "SQL")
-Rel_D(api, cache, "Читает и обновляет кэш", "RESP")
-Rel_U(api, payment, "Создаёт платёжную сессию", "HTTPS")
-Rel_D(worker, db, "Обрабатывает события и статусы", "SQL")
-Rel_D(worker, broker, "Публикует и потребляет события", "AMQP", $tags="async")
-Rel_U(worker, payment, "Сверяет платежи и запрашивает возвраты", "HTTPS")
-Rel_U(worker, email, "Передаёт уведомления", "HTTPS")
-Rel_D(migrator, db, "Применяет миграции", "SQL")
-Rel_D(db, backup, "Сохраняет копии и журнал")
+Rel_D(tourist, edge, "tour", "HTTPS")
+Rel_D(operator, edge, "operator", "HTTPS")
+Rel_D(admin, edge, "admin", "HTTPS")
+Rel_D(payment, edge, "payments · вебхуки", "HTTPS")
+Rel_D(edge, ingress, "Передаёт трафик на готовые Nginx pod", "TCP 443")
+$stateless_links("1")
+!if $production
+  $stateless_links("2")
+  $stateless_links("3")
+!endif
+Rel_D(migrator, db_endpoint, "Применяет миграции", "PostgreSQL / TLS")
+Rel_U(cluster, payment, "WebService · платёжные сессии\nWorker · сверка и возвраты", "HTTPS")
+Rel_U(cluster, email, "Worker · передаёт уведомления", "HTTPS")
+!if $production
+  Rel_D(primary, backup, "Сохраняет копии и архив WAL")
+!else
+  Rel_D(db_endpoint, backup, "Сохраняет копии и архив WAL")
+!endif
 Rel_L(observe, edge, "Проверяет публичный вход", "HTTPS", $tags="telemetry")
-Rel_U(cluster, observe, "Ошибки, задержки, outbox и очереди", $tags="telemetry")
-Rel_U(db, observe, "Состояние БД и репликации", $tags="telemetry")
+Rel_D(cluster, observe, "Ошибки, задержки и очереди\nСтатус внешних интеграций", $tags="telemetry")
+Rel_D(data, observe, "Состояние БД и архива WAL", $tags="telemetry")
+
+!if $production
+  note bottom of rabbitmq
+    Quorum queues: по одной реплике в каждой зоне, большинство 2 из 3.
+  end note
+  note bottom of data
+    Физическая потоковая репликация.
+    Синхронное подтверждение после
+    записи WAL на диск одной standby.
+    Primary и standby — роли в штатном состоянии.
+  end note
+!else
+  note bottom of rabbitmq
+    Quorum queues на одном экземпляре.
+  end note
+!endif
 
 SHOW_LEGEND()
