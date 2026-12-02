@@ -1,0 +1,71 @@
+@startuml
+!include <C4/C4_Deployment>
+!pragma layout smetana
+
+skinparam defaultFontName Arial
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam nodesep 55
+skinparam ranksep 38
+skinparam ArrowFontSize 11
+
+AddElementTag("new", $bgColor="#E8F2F4", $fontColor="#173D46", $borderColor="#448698", $legendText="Новый элемент процесса релиза")
+AddElementTag("changed", $bgColor="#FFF1D8", $fontColor="#533810", $borderColor="#AD7A33", $legendText="Изменение развёртывания")
+AddRelTag("telemetry", $lineColor="#2C7181", $textColor="#215967", $lineStyle=DottedLine(), $legendText="Проверки и телеметрия")
+
+title TourBooker — C4 Maintenance · Целевой процесс релиза
+LAYOUT_TOP_DOWN()
+
+Person(dev, "Разработчик задачи", "Проверяет изменения на QA и выпускает релиз")
+Person(reviewer, "Ревьювер", "Другой разработчик")
+
+System_Boundary(gitlab, "GitLab · репозиторий приложения") {
+  Container(mr, "1. Merge Request", "GitLab CI", "Runner проверяет сборку и запускает автотесты.\nДля слияния в main нужны успешный CI и одобрение хотя бы одного ревьювера.", $tags="new")
+  ContainerDb(registry, "GitLab Container Registry", "OCI", "Хранит образы QA, текущего и предыдущих релизов.", $tags="new")
+  Boundary(qa_pipeline, "Пайплайн QA · после слияния в main") {
+    Container(build, "2. Сборка main", "GitLab CI · Runner", "Next.js, WebService, Worker и Migrator.\nФиксирует commit SHA и digest образов.", $tags="new")
+    Container(qa_ci, "3. Деплой на QA", "GitLab CI · Runner", "Автоматически после сборки.\nМиграции → выкат → проверка готовности.", $tags="new")
+  }
+  Container(release_tag, "Релизный Git-тег", "Git", "Версия на коммите, проверенном на QA", $tags="new")
+  Boundary(release_pipeline, "Пайплайн production · по релизному Git-тегу") {
+    Container(prod_build, "4. Сборка для production", "GitLab CI · Runner", "Собирает Next.js, WebService, Worker и Migrator из коммита с тегом.", $tags="new")
+    Container(prod_ci, "5. Выпуск или откат", "GitLab CI · Runner", "Разворачивает образы релизной сборки по digest.\nОдна операция с production за раз.", $tags="new")
+  }
+}
+
+Deployment_Node(qa, "QA", "Отдельный кластер Kubernetes · 1 зона") {
+  Container(qa_apps, "Компоненты TourBooker", "Kubernetes", "Next.js, WebService, Worker · по одной реплике.\nMigrator · Job для QA PostgreSQL.", $tags="changed")
+}
+
+Deployment_Node(prod, "Production", "Отдельный кластер Kubernetes · 3 зоны") {
+  Container(migrator, "Migrator", "Kubernetes Job", "Применяет совместимые миграции PostgreSQL", $tags="changed")
+  Container(apps, "Next.js · WebService · Worker", "Kubernetes Deployments", "RollingUpdate · реплики в трёх зонах.\nГотовность новых pod’ов проверяется до замены старых.\nПри отказе Redis WebService читает каталог из PostgreSQL · AVA02.", $tags="changed")
+  Rel_D(migrator, apps, "После успешной миграции")
+}
+
+Deployment_Node(data, "PostgreSQL и RabbitMQ", "Приватная сеть · вне Kubernetes", "Управляемая БД с failover · RabbitMQ с кворумом 2 из 3.\nСхема БД и сообщения совместимы с обеими версиями.")
+System_Ext(observe, "6. Проверка после выпуска", "Внешний мониторинг проверяет доступность (99% в месяц · AVA01), ошибки и задержки (MON01, PER01–03), состояние БД и интеграций (MON02).\nКритические оповещения получает разработчик выпуска (MON03).")
+
+Rel_D(dev, mr, "Открывает MR")
+Rel_D(reviewer, mr, "Одобряет изменения")
+Rel_D(mr, build, "Слияние в main")
+Rel_R(build, registry, "Публикует QA-образы с тегом commit SHA")
+Rel_R(registry, qa_apps, "QA скачивает образы по digest")
+Rel_R(registry, migrator, "Production скачивает образ Migrator")
+Rel_R(registry, apps, "Production скачивает образы приложений\nпо digest выбранного релиза")
+Rel_D(build, qa_ci, "Передаёт digest образов")
+Rel_R(qa_ci, qa_apps, "Выкатывает сборку")
+Rel_D(dev, prod_ci, "Вручную запускает выпуск или откат")
+Rel_D(dev, release_tag, "Публикует тег")
+Rel_D(release_tag, prod_build, "Запускает сборку")
+Rel_R(prod_build, registry, "Публикует образы с тегом версии")
+Rel_D(prod_build, prod_ci, "Передаёт digest релизных образов")
+Rel_R(prod_ci, migrator, "Запускает Job при выпуске")
+Rel_D(prod_ci, apps, "Выкатывает релиз или возвращает\nпредыдущие образы при откате")
+Rel_D(apps, data, "Бронирования, платежи и события")
+Rel_D(apps, observe, "Доступность, ошибки и задержки", $tags="telemetry")
+Rel_D(data, observe, "Состояние БД и очередей", $tags="telemetry")
+
+Lay_R(dev, reviewer)
+SHOW_LEGEND()
+@enduml
