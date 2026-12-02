@@ -7,5 +7,5 @@
 !$payment_service = "Боевой API и платёжная страница"
 !$mail = "Email-провайдер"
 !$mail_service = "Боевая доставка писем"
-!include deployment-model.puml
+!include infrastructure-diagram.puml
 @enduml

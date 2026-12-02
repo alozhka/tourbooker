@@ -7,5 +7,5 @@
 !$payment_service = "Песочница платежей и тестовые вебхуки"
 !$mail = "Email-провайдер · QA"
 !$mail_service = "Тестовый почтовый ящик для команды"
-!include deployment-model.puml
+!include infrastructure-diagram.puml
 @enduml
