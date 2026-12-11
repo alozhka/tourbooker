@@ -9,15 +9,16 @@ skinparam nodesep 55
 skinparam ranksep 38
 skinparam ArrowFontSize 11
 
-AddElementTag("new", $bgColor="#E8F2F4", $fontColor="#173D46", $borderColor="#448698", $legendText="Новый элемент процесса релиза")
-AddElementTag("changed", $bgColor="#FFF1D8", $fontColor="#533810", $borderColor="#AD7A33", $legendText="Изменение развёртывания")
-AddRelTag("telemetry", $lineColor="#2C7181", $textColor="#215967", $lineStyle=DottedLine(), $legendText="Проверки и телеметрия")
+AddElementTag("new", $bgColor="#E8F2F4", $fontColor="#173D46", $borderColor="#448698", $legendText="Новый элемент")
+AddElementTag("changed", $bgColor="#FFF1D8", $fontColor="#533810", $borderColor="#AD7A33", $legendText="Изменённый элемент")
+AddRelTag("telemetry", $lineColor="#2C7181", $textColor="#215967", $lineStyle=DottedLine(), $legendText="Мониторинг и алерты")
 
-title TourBooker — C4 Maintenance · Целевой процесс релиза
+title TourBooker — C4 Maintenance · Релиз и сопровождение production
 LAYOUT_TOP_DOWN()
 
-Person(dev, "Разработчик задачи", "Проверяет изменения на QA и выпускает релиз")
+Person(dev, "Разработчик задачи", "Проверяет изменения на QA")
 Person(reviewer, "Ревьювер", "Другой разработчик")
+Person(team, "Команда разработки", "Разработчик, взявший сбой в работу, диагностирует и исправляет его.")
 
 System_Boundary(gitlab, "GitLab · репозиторий приложения") {
   Container(mr, "1. Merge Request", "GitLab CI", "Runner проверяет сборку и запускает автотесты.\nДля слияния в main нужны успешный CI и одобрение хотя бы одного ревьювера.", $tags="new")
@@ -37,6 +38,8 @@ Deployment_Node(qa, "QA", "Отдельный кластер Kubernetes · 1 з�
   Container(qa_apps, "Компоненты TourBooker", "Kubernetes", "Next.js, WebService, Worker · по одной реплике.\nMigrator · Job для QA PostgreSQL.", $tags="changed")
 }
 
+Deployment_Node(edge, "Публичный балансировщик", "L4 Load Balancer")
+
 Deployment_Node(prod, "Production", "Отдельный кластер Kubernetes · 3 зоны") {
   Container(migrator, "Migrator", "Kubernetes Job", "Применяет совместимые миграции PostgreSQL", $tags="changed")
   Container(apps, "Next.js · WebService · Worker", "Kubernetes Deployments", "RollingUpdate · реплики в трёх зонах.\nГотовность новых pod’ов проверяется до замены старых.\nПри отказе Redis WebService читает каталог из PostgreSQL · AVA02.", $tags="changed")
@@ -44,7 +47,13 @@ Deployment_Node(prod, "Production", "Отдельный кластер Kubernete
 }
 
 Deployment_Node(data, "PostgreSQL и RabbitMQ", "Приватная сеть · вне Kubernetes", "Управляемая БД с failover · RabbitMQ с кворумом 2 из 3.\nСхема БД и сообщения совместимы с обеими версиями.")
-System_Ext(observe, "6. Проверка после выпуска", "Внешний мониторинг проверяет доступность (99% в месяц · AVA01), ошибки и задержки (MON01, PER01–03), состояние БД и интеграций (MON02).\nКритические оповещения получает разработчик выпуска (MON03).")
+Deployment_Node(observe, "6. Мониторинг production", "Вне кластера TourBooker") {
+  Container(metrics, "Сбор метрик", "Система мониторинга", "Непрерывный мониторинг production.", $tags="new")
+  Container(grafana, "Grafana", "Дашборды и Grafana Alerting", "Доступность (99% в месяц · AVA01), ошибки и задержки (MON01, PER01–03), состояние БД, очередей и интеграций (MON02).", $tags="changed")
+  Container(max_bot, "Интеграция с MAX", "Webhook", "Преобразует алерты в сообщения для MAX.", $tags="new")
+}
+System_Ext(oncall, "OnCall · Grafana Cloud IRM", "Маршрутизирует алерты.", $tags="new")
+System_Ext(max, "MAX", "Мессенджер.", $tags="new")
 
 Rel_D(dev, mr, "Открывает MR")
 Rel_D(reviewer, mr, "Одобряет изменения")
@@ -55,7 +64,6 @@ Rel_R(registry, migrator, "Production скачивает образ Migrator")
 Rel_R(registry, apps, "Production скачивает образы приложений\nпо digest выбранного релиза")
 Rel_D(build, qa_ci, "Передаёт digest образов")
 Rel_R(qa_ci, qa_apps, "Выкатывает сборку")
-Rel_D(dev, prod_ci, "Вручную запускает выпуск или откат")
 Rel_D(dev, release_tag, "Публикует тег")
 Rel_D(release_tag, prod_build, "Запускает сборку")
 Rel_R(prod_build, registry, "Публикует образы с тегом версии")
@@ -63,8 +71,17 @@ Rel_D(prod_build, prod_ci, "Передаёт digest релизных образ�
 Rel_R(prod_ci, migrator, "Запускает Job при выпуске")
 Rel_D(prod_ci, apps, "Выкатывает релиз или возвращает\nпредыдущие образы при откате")
 Rel_D(apps, data, "Бронирования, платежи и события")
-Rel_D(apps, observe, "Доступность, ошибки и задержки", $tags="telemetry")
-Rel_D(data, observe, "Состояние БД и очередей", $tags="telemetry")
+Rel_D(edge, apps, "Передаёт трафик в кластер")
+Rel(metrics, edge, "Проверяет доступность публичного входа", "HTTPS", $tags="telemetry")
+Rel_D(apps, metrics, "Ошибки, задержки и состояние интеграций", $tags="telemetry")
+Rel_D(data, metrics, "Состояние PostgreSQL и очередей RabbitMQ", $tags="telemetry")
+Rel_R(grafana, metrics, "Запрашивает метрики и результаты проверок", $tags="telemetry")
+Rel_D(grafana, oncall, "Передаёт критический алерт (MON03)", $tags="telemetry")
+Rel(oncall, max_bot, "Передаёт данные алерта", "HTTPS webhook", $tags="telemetry")
+Rel_D(max_bot, max, "Отправляет личные сообщения", "MAX Bot API", $tags="telemetry")
+Rel(max, team, "Доставляет личный алерт каждому разработчику", $tags="telemetry")
+Rel(team, grafana, "Смотрит метрики при диагностике", $tags="telemetry")
+Rel(team, mr, "Открывает MR с исправлением")
 
 Lay_R(dev, reviewer)
 SHOW_LEGEND()
